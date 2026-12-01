@@ -3,6 +3,7 @@ import { createServer } from "./server.js";
 import { fikenClientFromEnv, loadEnvFiles } from "./env.js";
 import { renderFikenLandingPage } from "./landing.js";
 import { listenMcpHttp, requireMcpAuthToken } from "./mcp-http.js";
+import { allowedHostsFromEnv, urlFetchDisabledByEnv } from "./receipt-source.js";
 
 function allowedOriginsFromEnv(): string[] | undefined {
   return process.env.MCP_ALLOWED_ORIGINS?.split(",")
@@ -22,7 +23,7 @@ async function main(): Promise<void> {
     host,
     port,
     landingHtml: renderFikenLandingPage(),
-    createServer: () => createServer(fiken, { allowLocalFiles: false }),
+    createServer: () => createServer(fiken, { allowLocalFiles: false, urlFetch: { allowedHosts: allowedHostsFromEnv(), disabled: urlFetchDisabledByEnv() } }),
     allowedOrigins: allowedOriginsFromEnv(),
   });
 }

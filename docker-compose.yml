@@ -11,6 +11,8 @@ services:
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:?Set MCP_AUTH_TOKEN}
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       FIKEN_API_TOKEN: ${FIKEN_API_TOKEN:-}
+      FIKEN_UPLOAD_URL_ALLOWED_HOSTS: ${FIKEN_UPLOAD_URL_ALLOWED_HOSTS:-}
+      FIKEN_UPLOAD_URL_FETCH: ${FIKEN_UPLOAD_URL_FETCH:-}
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]

@@ -4,6 +4,14 @@ import { readFile } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { z } from "zod";
 import { FikenApiError, type FikenClient } from "./client.js";
+import {
+  checkReceiptUrl,
+  receiptFromBase64,
+  receiptFromUrl,
+  redactUrl,
+  type ReceiptFile,
+  type UrlFetchOptions,
+} from "./receipt-source.js";
 
 export const SERVER_NAME = "fiken-mcp-server";
 export const SERVER_VERSION = "0.1.0";
@@ -49,7 +57,28 @@ function errorResult(error: unknown): CallToolResult {
   };
 }
 
-export function createServer(fiken: FikenClient, options: { allowLocalFiles?: boolean } = {}): McpServer {
+/** Lower-cased names of files already attached to a purchase, whatever field Fiken uses for them. */
+function existingAttachmentNames(purchase: unknown): string[] {
+  const attachments = (purchase as { attachments?: unknown })?.attachments;
+  if (!Array.isArray(attachments)) return [];
+  return attachments.flatMap((attachment) => {
+    if (!attachment || typeof attachment !== "object") return [];
+    const record = attachment as Record<string, unknown>;
+    return [record.identifier, record.filename, record.name]
+      .filter((value): value is string => typeof value === "string" && value.trim() !== "")
+      .map((value) => value.trim().toLowerCase());
+  });
+}
+
+export type ServerOptions = {
+  /** false in remote HTTP mode: no reads or writes on the server's own disk. */
+  allowLocalFiles?: boolean;
+  /** Receipt URL fetching policy for fiken_attach_to_purchase. */
+  urlFetch?: UrlFetchOptions & { disabled?: boolean };
+};
+
+export function createServer(fiken: FikenClient, options: ServerOptions = {}): McpServer {
+  const urlFetch = options.urlFetch ?? {};
   const server = new McpServer({
     name: SERVER_NAME,
     version: SERVER_VERSION,
@@ -235,37 +264,79 @@ export function createServer(fiken: FikenClient, options: { allowLocalFiles?: bo
     "fiken_attach_to_purchase",
     {
       title: "Attach file to Fiken purchase",
-      description: "Attach a local PDF/image to a purchase (not Innboks).",
+      description:
+        "Attach a PDF/PNG/JPEG/GIF receipt to a booked purchase (not Innboks). Give exactly one source: url (an https link the server downloads itself, e.g. a SharePoint/OneDrive download URL or a vendor invoice PDF; preferred because the file does not pass through the model), contentBase64 (file bytes, e.g. from folio_download_attachment or an Outlook attachment), or path (a file on the server's own disk; local stdio only). Skips a likely duplicate (same file name already on the purchase) unless allowDuplicate=true.",
       inputSchema: z.object({
         confirm: z.boolean().optional().describe("Set true only after the user approves the preview."),
         companySlug: z.string(),
         purchaseId: z.number().int(),
-        path: z.string(),
+        url: z.string().optional().describe("https URL of the receipt file. Pre-signed links work; links that need a login do not."),
+        contentBase64: z.string().optional().describe("Base64 bytes of the receipt (a data: URL prefix is accepted)"),
+        filename: z.string().optional().describe("File name to store in Fiken; inferred from the source when omitted"),
+        path: z.string().optional().describe("Absolute path on the server's machine (local stdio only)"),
+        allowDuplicate: z.boolean().optional().describe("Attach even if the purchase already has a file with the same name"),
       }),
       annotations: write,
     },
     async (args) => {
       const { confirm, ...input } = args;
-      if (confirm !== true) return jsonResult({ preview: true, tool: "fiken_attach_to_purchase", input, next: "Obtain user approval, then repeat these fields with confirm=true." });
-      const { companySlug, purchaseId, path } = input;
-      try {
-        if (options.allowLocalFiles === false) return errorResult(new Error("Local file access is disabled on this server."));
-        const ext = extname(path).toLowerCase();
-        const contentType = MIME_BY_EXT[ext];
-        if (!contentType) {
-          return errorResult(new Error("Attach only .pdf, .png, .jpg/.jpeg, or .gif"));
+      const sources = [input.url, input.contentBase64, input.path].filter((value) => value !== undefined && value !== "");
+      if (sources.length !== 1) return errorResult(new Error("Pass exactly one of url, contentBase64 or path."));
+      if (input.path !== undefined && options.allowLocalFiles === false) return errorResult(new Error("Local file access is disabled on this server. Pass url or contentBase64 instead."));
+      if (input.url !== undefined && urlFetch.disabled) return errorResult(new Error("Receipt URL fetching is disabled on this server. Pass contentBase64 instead."));
+      const { companySlug, purchaseId } = input;
+      if (confirm !== true) {
+        try {
+          const preview: Record<string, unknown> = { companySlug, purchaseId, filename: input.filename ?? null, allowDuplicate: input.allowDuplicate ?? false };
+          if (input.url !== undefined) {
+            checkReceiptUrl(input.url, urlFetch);
+            preview.url = redactUrl(input.url);
+          } else if (input.contentBase64 !== undefined) {
+            const file = receiptFromBase64(input.contentBase64, input.filename);
+            Object.assign(preview, { contentBase64: `[${file.bytes.byteLength} bytes]`, detectedType: file.contentType, filename: file.filename });
+          } else {
+            preview.path = input.path;
+          }
+          return jsonResult({ preview: true, tool: "fiken_attach_to_purchase", input: preview, next: "Obtain user approval, then repeat the same fields with confirm=true." });
+        } catch (error) {
+          return errorResult(error);
         }
-        const bytes = new Uint8Array(await readFile(path));
-        const uploaded = await fiken.attachToPurchase(companySlug, purchaseId, {
-          bytes,
-          filename: basename(path),
-          contentType,
-        });
+      }
+      try {
+        let file: ReceiptFile;
+        if (input.url !== undefined) {
+          file = await receiptFromUrl(input.url, input.filename, urlFetch);
+        } else if (input.contentBase64 !== undefined) {
+          file = receiptFromBase64(input.contentBase64, input.filename);
+        } else {
+          const path = input.path!;
+          const contentType = MIME_BY_EXT[extname(path).toLowerCase()];
+          if (!contentType) return errorResult(new Error("Attach only .pdf, .png, .jpg/.jpeg, or .gif"));
+          const bytes = new Uint8Array(await readFile(path));
+          file = { bytes, filename: input.filename ? basename(input.filename) : basename(path), contentType: contentType as ReceiptFile["contentType"] };
+        }
+        let duplicateCheck = "skipped";
+        if (input.allowDuplicate !== true) {
+          try {
+            const existing = existingAttachmentNames(await fiken.getPurchase(companySlug, purchaseId));
+            duplicateCheck = "done";
+            if (existing.includes(file.filename.toLowerCase())) {
+              return jsonResult({ purchaseId, uploaded: false, filename: file.filename, reason: "The purchase already has a file with this name. Pass allowDuplicate=true to attach it again." });
+            }
+          } catch {
+            duplicateCheck = "unavailable";
+          }
+        }
+        const uploaded = await fiken.attachToPurchase(companySlug, purchaseId, file);
         return jsonResult({
           purchaseId,
-          filename: basename(path),
-          bytes: bytes.byteLength,
+          uploaded: true,
+          filename: file.filename,
+          contentType: file.contentType,
+          bytes: file.bytes.byteLength,
           location: uploaded.location,
+          duplicateCheck,
+          source: input.url !== undefined ? redactUrl(input.url) : input.contentBase64 !== undefined ? "contentBase64" : "path",
         });
       } catch (error) {
         return errorResult(error);
