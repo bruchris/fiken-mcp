@@ -108,7 +108,7 @@ Add to `claude_desktop_config.json`:
 | `fiken_preview_purchase` | Read | Echo payload without booking. |
 | `fiken_create_purchase` | Write | `POST /purchases`. Amounts in øre. |
 | `fiken_delete_purchase` | Write | Soft-delete (`PATCH …/delete`) with a reason. |
-| `fiken_attach_to_purchase` | Write | Attach a local PDF/image to a purchase. |
+| `fiken_attach_to_purchase` | Write | Attach a `.pdf` / `.png` / `.jpg` / `.gif` to a purchase from `url`, `contentBase64` or a local `path` (stdio only). Skips same-named duplicates unless `allowDuplicate`. |
 
 Inbox **upload** is out of the Folio card-charge path. Do not upload a receipt to Innboks if it already lives on the Folio event.
 
