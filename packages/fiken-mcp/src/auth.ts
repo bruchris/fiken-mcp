@@ -10,6 +10,17 @@ import {
   parseRedirectListen,
   persistFikenTokens,
 } from "./oauth.js";
+import { azureCliTokenSource, DEFAULT_KEYVAULT_SECRET_NAME, KeyVaultSecretStore, type RefreshTokenStore } from "./token-store.js";
+
+/** `--keyvault <url>` (or FIKEN_KEYVAULT_URL with --keyvault) sends the refresh token to Key Vault instead of .env. */
+export function keyVaultTarget(argv: string[], env: NodeJS.ProcessEnv = process.env): { url: string; secretName: string } | undefined {
+  const index = argv.indexOf("--keyvault");
+  if (index === -1) return undefined;
+  const next = argv[index + 1];
+  const url = next && !next.startsWith("--") ? next : env.FIKEN_KEYVAULT_URL?.trim();
+  if (!url) throw new Error("--keyvault needs a vault URL (or set FIKEN_KEYVAULT_URL).");
+  return { url, secretName: env.FIKEN_KEYVAULT_SECRET_NAME?.trim() || DEFAULT_KEYVAULT_SECRET_NAME };
+}
 
 export function openBrowser(url: string, platform: NodeJS.Platform = process.platform) {
   if (platform === "win32") {
@@ -94,8 +105,10 @@ export function listenForCode(options: {
   });
 }
 
-export async function runFikenBrowserLogin() {
+export async function runFikenBrowserLogin(argv: string[] = process.argv.slice(2), storeFor: (target: { url: string; secretName: string }) => RefreshTokenStore = (target) => new KeyVaultSecretStore(target.url, target.secretName, azureCliTokenSource())) {
   loadEnvFiles();
+  const vault = keyVaultTarget(argv);
+  const store = vault ? storeFor(vault) : undefined;
   const clientId = process.env.FIKEN_CLIENT_ID?.trim();
   const clientSecret = process.env.FIKEN_CLIENT_SECRET?.trim();
   const redirectUri = process.env.FIKEN_REDIRECT_URI?.trim() || DEFAULT_REDIRECT_URI;
@@ -125,6 +138,12 @@ export async function runFikenBrowserLogin() {
       redirectUri,
       state,
     });
+    if (store && vault) {
+      if (!tokens.refreshToken) throw new Error("Fiken returned no refresh token, so the hosted server cannot stay signed in. Check the app's settings.");
+      await store.set(tokens.refreshToken);
+      console.error(`Saved the Fiken refresh token to Key Vault secret "${vault.secretName}". Nothing was written to .env.`);
+      return;
+    }
     const file = persistFikenTokens(tokens);
     console.error(
       `Saved FIKEN_API_TOKEN${tokens.refreshToken ? " and FIKEN_REFRESH_TOKEN" : ""} to ${file}`,

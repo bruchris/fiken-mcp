@@ -2,6 +2,8 @@ export const DEFAULT_FIKEN_BASE_URL = "https://api.fiken.no/api/v2";
 
 export type AuthProvider = {
   getAccessToken(): Promise<string>;
+  /** Drop a token Fiken rejected so the next getAccessToken refreshes. */
+  invalidate?(rejectedToken: string): void;
 };
 
 export function apiKeyAuth(apiKey: string): AuthProvider {
@@ -102,7 +104,21 @@ export type FikenClientOptions = {
   auth: AuthProvider;
   baseUrl?: string;
   fetch?: typeof fetch;
+  /** When set, only these company slugs can be read or written. */
+  allowedCompanySlugs?: string[];
 };
+
+export class FikenCompanyNotAllowedError extends Error {}
+
+/** Company slug a Fiken API URL targets, after path normalisation. */
+export function companySlugOfUrl(url: string): string | undefined {
+  try {
+    const match = /\/companies\/([^/]+)/.exec(new URL(url).pathname);
+    return match?.[1] ? decodeURIComponent(match[1]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function unwrapArray<T>(payload: unknown, keys: string[]): T[] {
   if (Array.isArray(payload)) return payload as T[];
@@ -130,16 +146,21 @@ export class FikenClient {
   private readonly auth: AuthProvider;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly allowedCompanies?: Set<string>;
   private tail: Promise<void> = Promise.resolve();
 
   constructor(options: FikenClientOptions) {
     this.auth = options.auth;
+    const allowed = options.allowedCompanySlugs?.map((slug) => slug.trim().toLowerCase()).filter(Boolean);
+    this.allowedCompanies = allowed?.length ? new Set(allowed) : undefined;
     this.baseUrl = (options.baseUrl ?? DEFAULT_FIKEN_BASE_URL).replace(/\/$/, "");
     this.fetchImpl = options.fetch ?? fetch;
   }
 
   async listCompanies(): Promise<FikenCompany[]> {
-    return unwrapArray(await this.json("/companies"), ["companies"]);
+    const companies = unwrapArray<FikenCompany>(await this.json("/companies"), ["companies"]);
+    if (!this.allowedCompanies) return companies;
+    return companies.filter((company) => this.allowedCompanies!.has(String((company as { slug?: unknown }).slug ?? "").toLowerCase()));
   }
 
   async listAccounts(
@@ -310,15 +331,34 @@ export class FikenClient {
   }
 
   private async send(url: string, init?: RequestInit): Promise<Response> {
-    try {
-      const token = await this.auth.getAccessToken();
-      const headers = new Headers(init?.headers);
-      if (!headers.has("authorization")) {
-        headers.set("authorization", `Bearer ${token}`);
+    const slug = companySlugOfUrl(url);
+    if (this.allowedCompanies && slug !== undefined && !this.allowedCompanies.has(slug.toLowerCase())) {
+      throw new FikenCompanyNotAllowedError(`Company "${slug}" is not in FIKEN_COMPANY_SLUGS on this server.`);
+    }
+    for (let attempt = 1; ; attempt += 1) {
+      let token: string;
+      try {
+        token = await this.auth.getAccessToken();
+      } catch (error) {
+        throw new Error(error instanceof Error && error.message ? error.message : "Fiken authentication is not available.");
       }
-      return await this.fetchImpl(url, { ...init, headers });
-    } catch {
-      throw new Error("Fiken request failed before receiving a response. Check the connection before retrying a write.");
+      let response: Response;
+      try {
+        const headers = new Headers(init?.headers);
+        if (!headers.has("authorization")) {
+          headers.set("authorization", `Bearer ${token}`);
+        }
+        response = await this.fetchImpl(url, { ...init, headers });
+      } catch {
+        throw new Error("Fiken request failed before receiving a response. Check the connection before retrying a write.");
+      }
+      if (response.status === 401 && attempt === 1 && this.auth.invalidate) {
+        this.auth.invalidate(token);
+        await response.body?.cancel().catch(() => undefined);
+        continue;
+      }
+      return response;
     }
   }
+
 }
