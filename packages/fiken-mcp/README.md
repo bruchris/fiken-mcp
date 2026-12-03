@@ -45,7 +45,7 @@ The current HTTP entry point uses a private bearer token and an always-on Node/D
 2. **Rediger konto** → **Sikkerhet** → **Personlige API-nøkler**.
 3. Create a key and set `FIKEN_API_TOKEN`.
 
-**OAuth app** (refreshing tokens): register redirect `http://localhost:3333/callback`, set `FIKEN_CLIENT_ID` / `FIKEN_CLIENT_SECRET`, then from this repo: `npm run auth:fiken` (or `fiken login`). The client refreshes `FIKEN_API_TOKEN` automatically. Never put `client_secret` in npm.
+**OAuth app** (refreshing tokens): register redirect `http://localhost:3333/callback`, set `FIKEN_CLIENT_ID` / `FIKEN_CLIENT_SECRET`, then from this repo: `npm run auth:fiken` (or `fiken login`). The client refreshes `FIKEN_API_TOKEN` automatically. Never put `client_secret` in npm. For hosted, unattended servers use the Key Vault token store (`FIKEN_TOKEN_STORE=azure-keyvault`, see docs/hosting.md). One sign-in covers all companies your Fiken user can access; limit them with `FIKEN_COMPANY_SLUGS`.
 
 Remote Streamable HTTP: `npm run http:fiken` with `MCP_AUTH_TOKEN`. See [hosting](https://github.com/bruchris/fiken-mcp/blob/main/docs/hosting.md). GitHub cannot host this process.
 

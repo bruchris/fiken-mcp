@@ -22,7 +22,18 @@ For Docker, set FIKEN_OAUTH_ENV_FILE to an existing absolute private file contai
 docker compose -f docker-compose.yml -f docker-compose.oauth.yml up -d
 ```
 
-Do not mount a shared credential file. Startup refresh persists rotated tokens into the mounted file; do not override it with a stale environment refresh token. Long-running production OAuth needs coordinated refresh/reconnection. Restarting is an owner-testing limitation, not unattended production support.
+Do not mount a shared credential file. Startup refresh persists rotated tokens into the mounted file; do not override it with a stale environment refresh token. Long-running production OAuth needs coordinated refresh/reconnection. Restarting is an owner-testing limitation, not unattended production support; use the Key Vault mode below for hosted deployments.
+
+## Hosted OAuth with Azure Key Vault
+
+For an unattended deployment, keep the Fiken refresh token in Azure Key Vault instead of a writable `.env` file. The server reads it with its managed identity, refreshes the access token two minutes before it expires (and once after a 401), runs one refresh at a time, and writes every rotated refresh token back to the vault before using the new access token. If the vault is briefly unavailable, the newest refresh token is kept in memory and saved on the next refresh.
+
+1. Register a Fiken app for yourself and your own companies with redirect URI `http://localhost:3333/callback`.
+2. Create a Key Vault with RBAC authorization. Give the app's managed identity **Key Vault Secrets Officer** on the vault, and yourself the same role for the one-time sign-in.
+3. Set `FIKEN_TOKEN_STORE=azure-keyvault`, `FIKEN_KEYVAULT_URL=https://<vault>.vault.azure.net`, `FIKEN_CLIENT_ID` and `FIKEN_CLIENT_SECRET` (as secrets) on the app. `FIKEN_KEYVAULT_SECRET_NAME` defaults to `fiken-refresh-token`. Remove `FIKEN_API_TOKEN`.
+4. On your own machine, signed in with `az login`, set `FIKEN_CLIENT_ID` and `FIKEN_CLIENT_SECRET` in the shell and run `npm run auth:fiken -- --keyvault https://<vault>.vault.azure.net`. Approve the app in the browser; the refresh token goes straight to the vault and nothing is written to `.env`.
+
+One sign-in covers every company the Fiken user can access. Restrict the server to some of them with `FIKEN_COMPANY_SLUGS=slug-a,slug-b`: other companies are hidden from `fiken_list_companies` and refused before any request. If Fiken reports the grant as revoked or expired, repeat step 4.
 
 ## Claude custom connector
 
